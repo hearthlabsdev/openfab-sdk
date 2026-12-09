@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use crate::models::DeviceOrm;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -225,7 +226,8 @@ pub trait CommandProcessor<P: Payload> {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-enum ModeEnum {
+#[doc(hidden)]
+pub enum ModeEnum {
     Create = 0,
     List = 1,
     Get = 2,
@@ -240,7 +242,8 @@ enum ModeEnum {
 /// - Library-related resources start from 0x20.
 /// Each subsequent resource within a category increments the value by 1.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-enum ResourceEnum {
+#[doc(hidden)]
+pub enum ResourceEnum {
     
     Device = 0x00,
     DeviceEvents = 0x01,
@@ -290,7 +293,7 @@ impl FromStr for ResourceEnum {
 }
 
 impl ResourceEnum {
-    fn parse_route(&self, parts: &[&str], url: &Url) -> Result<ParsedRoute, CommandError> {
+    fn parse_route(&self, _parts: &[&str], url: &Url) -> Result<ParsedRoute, CommandError> {
         unimplemented!("Route parsing for resource {:?} with URL: {}", self, url)
     }
 }
@@ -488,7 +491,6 @@ impl<P: Payload> TypedCommand<P> {
         }else{
             return Err(CommandError::InvalidRoute(url.to_string()));
         }
-        unimplemented!("parse_route is not yet implemented");
     }
 }
 

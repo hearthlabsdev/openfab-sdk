@@ -1,3 +1,4 @@
+#![allow(private_interfaces)]
 use rocket_query::search::{Condition, Filter, LogicOperator, Operator};
 use serde::{Deserialize, Serialize};
 use serde_json;
@@ -10,7 +11,6 @@ use rocket_okapi::okapi::{schemars, schemars::JsonSchema};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "fromform", derive(rocket::form::FromForm))]
 struct EmptyExtras {
-    void: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +43,7 @@ pub struct DataQuery<E = EmptyExtras> {
     pub extras: Option<E>,
 }
 
+#[allow(dead_code)]
 impl<E: rocket_query::search::SearchFilter> DataQuery<E> {
     pub fn new() -> Self {
         Self {
@@ -65,7 +66,8 @@ impl<E: rocket_query::search::SearchFilter> DataQuery<E> {
                 value: serde_json::Value::String(name.clone()),
             }));
         }
-        if let (start, end) = (&self.created_after, &self.created_before) {
+        let (start, end) = (&self.created_after, &self.created_before);
+        {
             if let Some(start) = start {
                 filters.push(Filter::Condition(Condition {
                     operator: Operator::Gte,
@@ -81,7 +83,8 @@ impl<E: rocket_query::search::SearchFilter> DataQuery<E> {
                 }));
             }
         }
-        if let (start, end) = (&self.updated_after, &self.updated_before) {
+        let (start, end) = (&self.updated_after, &self.updated_before);
+        {
             if let Some(start) = start {
                 filters.push(Filter::Condition(Condition {
                     operator: Operator::Gte,

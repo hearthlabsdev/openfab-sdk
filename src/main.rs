@@ -201,7 +201,7 @@ impl Command {
     #[cfg(feature = "api")]
     pub async fn get(
         model: &ResourceModel,
-        mut config: Configuration,
+        config: Configuration,
         id: String,
     ) -> Result<(), SDKError> {
         match model {
