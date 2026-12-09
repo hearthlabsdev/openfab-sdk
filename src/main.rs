@@ -149,7 +149,7 @@ impl Command {
     #[cfg(feature = "api")]
     pub async fn list(
         model: &ResourceModel,
-        config: Configuration,
+        mut config: Configuration,
         id: Option<String>,
         page: Option<i64>,
     ) -> Result<(), SDKError> {
@@ -157,7 +157,7 @@ impl Command {
             ResourceModel::Devices => {
                 let resp =
                     ListDevices::new(id.map(|v| v.parse().expect("failed to parse id")).into())
-                        .run(&config)
+                        .run(&mut config)
                         .await
                         .expect("list devices");
 
@@ -201,7 +201,7 @@ impl Command {
     #[cfg(feature = "api")]
     pub async fn get(
         model: &ResourceModel,
-        config: Configuration,
+        mut config: Configuration,
         id: String,
     ) -> Result<(), SDKError> {
         match model {

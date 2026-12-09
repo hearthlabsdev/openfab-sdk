@@ -1,8 +1,31 @@
 //! Provides abstractions and utilities for managing plugins within the SDK, including plugin types, configurations, and versioning.
 use thiserror::Error;
 use serde::{Serialize, Deserialize};
+use std::path::PathBuf;
+//use crate::manifest::Manifest;
 use url::Url;
 
+pub enum ModuleSource {
+    /// Load the plugin from a local file path, optionally specifying its version, if the expected version isn't found loading the plugin should fail.
+    File(PathBuf, Option<PluginVersion>),
+    /// Load the plugin from a remote URL, optionally specifying its version. If the expected version isn't found, loading the plugin should fail.
+    Url(Url, Option<PluginVersion>),
+    /// Load the plugin directly from memory, optionally specifying its version. If the expected version isn't found, loading the plugin should fail.
+    Memory(Vec<u8>, Option<PluginVersion>)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "fromform", derive(FromForm))]
+pub struct PluginManifest {
+    modules: Vec<ModuleSource>,
+    
+}
+
+pub struct Plugin {
+    pub version: PluginVersion,
+    plugin: Plugin,
+}
 
 #[derive(Debug, Error)]
 pub enum PluginError {

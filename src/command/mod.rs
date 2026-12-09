@@ -5,6 +5,8 @@ use std::fmt;
 use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt};
+use std::str::FromStr;
 
 use crate::Configuration;
 
@@ -37,6 +39,9 @@ pub enum CommandError {
 
     #[error("Invalid URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
+
+    #[error("Invalid route: {0}")]
+    InvalidRoute(String),
 
     #[error("Serialization error: {0}")]
     SerializationError(InnerError),
@@ -104,28 +109,10 @@ impl<T: Serialize + DeserializeOwned> WireFormat for Json<T> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Postcard<T, const N: usize = 1024>(pub T);
-
-impl<T: Serialize + DeserializeOwned, const N: usize> WireFormat for Postcard<T, N> {
-    fn encode(&self) -> Result<Vec<u8>, CommandError> {
-        Ok(postcard::to_vec::<T, { N }>(&self.0)
-            .map_err(|e| CommandError::from_serialization_error(e))?
-            .as_slice()
-            .to_vec())
-    }
-
-    fn decode(data: &[u8]) -> Result<Self, CommandError> {
-        postcard::from_bytes(data)
-            .map(|inner| Self(inner))
-            .map_err(|e| CommandError::from_deserialization_error(e))
-    }
-}
-
 #[async_trait::async_trait]
 pub trait TransportClient<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload> {
     type Format: WireFormat;
-    async fn send(&self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError>;
+    async fn send(&mut self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError>;
 }
 
 #[cfg(feature = "api")]
@@ -134,7 +121,7 @@ impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marke
     TransportClient<RT, MT, P> for reqwest::Client
 {
     type Format = Json<Command<RT, MT, P>>;
-    async fn send(&self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError> {
+    async fn send(&mut self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError> {
         let base = Url::parse("http://localhost").map_err(|e| CommandError::TransportError(InnerError {
             protocol: Some("HTTP".to_string()),
             error_code: 0,
@@ -188,7 +175,7 @@ impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marke
     TransportClient<RT, MT, P> for Configuration
 {
     type Format = Json<Command<RT, MT, P>>;
-    async fn send(&self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError> {
+    async fn send(&mut self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError> {
         let base = Url::parse(&self.base_path).map_err(|e| CommandError::TransportError(InnerError {
             protocol: Some("HTTP".to_string()),
             error_code: 0,
@@ -232,10 +219,9 @@ impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marke
     }
 }
 
-pub trait TransportServer<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload> {
+pub trait CommandProcessor<P: Payload> {
     type CommandType;
-    type Format: WireFormat;
-    async fn handle(&self, command: Self::CommandType) -> Result<P, CommandError>;
+    fn process(&self, command: Self::CommandType) -> Result<P::Output, CommandError>;
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -247,17 +233,66 @@ enum ModeEnum {
     Delete = 4,
 }
 
+/// how numeric values are determined:
+/// The numeric values for each resource are determined based on a hierarchical categorization:
+/// - Device-related resources start from 0x00.
+/// - Queue-related resources start from 0x10.
+/// - Library-related resources start from 0x20.
+/// Each subsequent resource within a category increments the value by 1.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 enum ResourceEnum {
-    Device = 0,
-    DeviceFiles = 1,
-    DeviceConfiguration = 2,
-    DeviceLogs = 3,
-    DeviceGroups = 4,
-    Queue = 5,
-    Job = 6,
-    Library = 7,
-    Asset = 8,
+    
+    Device = 0x00,
+    DeviceEvents = 0x01,
+    DeviceFiles = 0x02,
+    DeviceConfiguration = 0x03,
+    DeviceLogs = 0x04,
+    DeviceGroups = 0x05,
+    DeviceCapabilities = 0x06,
+
+    Queue = 0x10,
+    Job = 0x11,
+
+    Library = 0x20,
+    Asset = 0x21,
+
+    Material = 0x30,
+    Filament = 0x31,
+    FilamentSize = 0x311,
+
+    Resin = 0x32,
+    ResinColor = 0x321,
+}
+
+impl FromStr for ResourceEnum {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "device" => Ok(ResourceEnum::Device),
+            "devices/events" => Ok(ResourceEnum::DeviceEvents),
+            "devices/files" => Ok(ResourceEnum::DeviceFiles),
+            "devices/configuration" => Ok(ResourceEnum::DeviceConfiguration),
+            "devices/logs" => Ok(ResourceEnum::DeviceLogs),
+            "devices/groups" => Ok(ResourceEnum::DeviceGroups),
+            "devices/capabilities" => Ok(ResourceEnum::DeviceCapabilities),
+            "queue" => Ok(ResourceEnum::Queue),
+            "jobs" => Ok(ResourceEnum::Job),
+            "library" => Ok(ResourceEnum::Library),
+            "library/assets" => Ok(ResourceEnum::Asset),
+            "materials" => Ok(ResourceEnum::Material),
+            "materials/filaments" => Ok(ResourceEnum::Filament),
+            "materials/filaments/sizes" => Ok(ResourceEnum::FilamentSize),
+            "materials/resins" => Ok(ResourceEnum::Resin),
+            "materials/resins/colors" => Ok(ResourceEnum::ResinColor),
+            _ => Err(()),
+        }
+    }
+}
+
+impl ResourceEnum {
+    fn parse_route(&self, parts: &[&str], url: &Url) -> Result<ParsedRoute, CommandError> {
+        unimplemented!("Route parsing for resource {:?} with URL: {}", self, url)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -271,23 +306,29 @@ impl Operation {
         Self { resource, mode }
     }
 
-    pub fn as_u16(&self) -> u16 {
-        ((self.resource as u16) << 8) | (self.mode as u16)
+    pub fn as_u16(&self) -> u32 {
+        ((self.resource as u32) << 8) | (self.mode as u32)
     }
 
-    pub fn from_u16(value: u16) -> Result<Self, ()> {
-        let resource = ((value >> 8) & 0xFF) as u8;
-        let mode = (value & 0xFF) as u8;
+    pub fn from_u16(value: u32) -> Result<Self, ()> {
+        let resource = ((value >> 8) & 0xFF) as u32;
+        let mode = (value & 0xFF) as u32;
         let resource_enum = match resource {
-            0 => ResourceEnum::Device,
-            1 => ResourceEnum::DeviceFiles,
-            2 => ResourceEnum::DeviceConfiguration,
-            3 => ResourceEnum::DeviceLogs,
-            4 => ResourceEnum::DeviceGroups,
-            5 => ResourceEnum::Queue,
-            6 => ResourceEnum::Job,
-            7 => ResourceEnum::Library,
-            8 => ResourceEnum::Asset,
+            0x00 => ResourceEnum::Device,
+            0x01 => ResourceEnum::DeviceEvents,
+            0x02 => ResourceEnum::DeviceFiles,
+            0x03 => ResourceEnum::DeviceConfiguration,
+            0x04 => ResourceEnum::DeviceLogs,
+            0x05 => ResourceEnum::DeviceGroups,
+            0x10 => ResourceEnum::Queue,
+            0x11 => ResourceEnum::Job,
+            0x20 => ResourceEnum::Library,
+            0x21 => ResourceEnum::Asset,
+            0x30 => ResourceEnum::Material,
+            0x31 => ResourceEnum::Filament,
+            0x32 => ResourceEnum::Resin,
+            0x311 => ResourceEnum::FilamentSize,
+            0x321 => ResourceEnum::ResinColor,
             _ => return Err(()),
         };
         let mode_enum = ModeEnum::try_from(mode).map_err(|_| ())?;
@@ -295,9 +336,9 @@ impl Operation {
     }
 }
 
-impl TryFrom<u8> for ModeEnum {
+impl TryFrom<u32> for ModeEnum {
     type Error = ();
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(ModeEnum::Create),
             1 => Ok(ModeEnum::List),
@@ -330,6 +371,14 @@ impl ResourceType for Device {
     const RESOURCE: ResourceEnum = ResourceEnum::Device;
     fn route() -> &'static str {
         "/devices"
+    }
+}
+
+pub struct DeviceEvents;
+impl ResourceType for DeviceEvents {
+    const RESOURCE: ResourceEnum = ResourceEnum::DeviceEvents;
+    fn route() -> &'static str {
+        "/devices/<uid>/events"
     }
 }
 
@@ -397,6 +446,62 @@ pub trait Payload: Serialize + for<'de> Deserialize<'de> + 'static + std::marker
     }
 }
 
+pub struct ParsedRoute {
+    pub resource: ResourceEnum,
+    pub mode: ModeEnum,
+    pub parent_id: Option<Uuid>,
+    pub unique_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct TypedCommand<P: Payload> {
+    pub payload: P,
+    pub resource: ResourceEnum,
+    pub mode: ModeEnum,
+}
+
+impl<P: Payload> TypedCommand<P> {
+    pub fn new(payload: P, resource: ResourceEnum, mode: ModeEnum) -> Self {
+        Self {
+            payload,
+            resource,
+            mode,
+        }
+    }
+
+    pub fn parse_route(url: &Url) -> Result<ParsedRoute, CommandError> {
+        if let Some(route) = url.path().strip_prefix("/api/") {
+            // Here we would parse the URL to extract the resource and mode, as well as any IDs
+            // For now, we just log the path for debugging purposes
+            log::info!("Parsing route: {}", url.path());
+            let parts = route.split('/').collect::<Vec<_>>();
+            match parts.get(0) {
+                Some(val) => {
+                    let resource = match ResourceEnum::from_str(val) {
+                        Ok(res) => res,
+                        Err(_) => return Err(CommandError::InvalidRoute(url.to_string())),
+                    };
+                    return resource.parse_route(&parts[1..], url);
+                },
+                None => return Err(CommandError::InvalidRoute(url.to_string())),
+            }
+        }else{
+            return Err(CommandError::InvalidRoute(url.to_string()));
+        }
+        unimplemented!("parse_route is not yet implemented");
+    }
+}
+
+impl<R: ResourceType, M: ModeType, P: Payload> From<Command<R, M, P>> for TypedCommand<P> {
+    fn from(cmd: Command<R, M, P>) -> Self {
+        Self {
+            payload: cmd.payload,
+            resource: R::RESOURCE,
+            mode: M::MODE,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Command<R, M, P> {
     pub payload: P,
@@ -448,7 +553,7 @@ impl<R: ResourceType, M: ModeType, P: Payload> Command<R, M, P> {
 impl<R: ResourceType + 'static, M: ModeType + 'static, P: Payload> Command<R, M, P> {
     pub async fn run(
         self,
-        client: &impl TransportClient<R, M, P>,
+        client: &mut impl TransportClient<R, M, P>,
     ) -> Result<P::Output, CommandError>
     where
         for<'de> P::Output: Deserialize<'de> + 'static,

@@ -25,7 +25,7 @@ impl Default for MaterialDB {
     }
 }
 
-#[cfg(feature = "schema")]
+#[cfg(feature = "fromform")]
 #[rocket::async_trait]
 impl<'v> FromFormField<'v> for MaterialDB {
     fn from_value(field: ValueField<'v>) -> form::Result<'v, Self> {
