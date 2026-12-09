@@ -11,6 +11,7 @@ use rocket_okapi::okapi::{schemars, schemars::JsonSchema};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "fromform", derive(rocket::form::FromForm))]
 struct EmptyExtras {
+    void: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
