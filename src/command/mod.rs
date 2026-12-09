@@ -454,7 +454,7 @@ pub struct ParsedRoute {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub struct TypedCommand<P: Payload> {
+pub struct TypedCommand<P> {
     pub payload: P,
     pub resource: ResourceEnum,
     pub mode: ModeEnum,
