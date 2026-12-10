@@ -17,6 +17,9 @@ pub enum SDKError {
     #[error("api error: {0}")]
     APIError(#[from] crate::apis::Error<crate::apis::APIError>),
 
+    #[error("missing bearer token")]
+    MissingBearerToken,
+
     #[error("invalid response type: {0}")]
     InvalidResponseType(String),
 
