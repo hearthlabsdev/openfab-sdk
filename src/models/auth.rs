@@ -13,6 +13,7 @@ pub struct UserInfo {
     pub lname: String,
     pub email: String,
     pub profile_image: Option<Uuid>,
+    pub profile_url: Option<String>,
     pub created_at: i64,
     pub last_login: i64,
     pub activated: bool,
