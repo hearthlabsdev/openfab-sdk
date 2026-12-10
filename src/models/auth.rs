@@ -5,6 +5,21 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct UserInfo {
+    pub uid: Uuid,
+    /// used to store the unique subject identifier for the user, typically provided by an external authentication provider.
+    pub subject: Option<String>,
+    pub fname: String,
+    pub lname: String,
+    pub email: String,
+    pub profile_image: Option<Uuid>,
+    pub created_at: i64,
+    pub last_login: i64,
+    pub activated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
 pub struct LoginInfo {
     pub email: String,
     pub password: String,

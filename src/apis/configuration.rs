@@ -7,6 +7,7 @@ use crate::models::{ApiKeyInfo, LoginInfo};
 
 use super::{APIError, Error};
 use crate::apis::ResponseContent;
+use crate::models::UserInfo;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncRead;
@@ -200,6 +201,28 @@ impl Configuration {
         }
     }
 
+    /// Retrieves the current authenticated user's information.
+    ///
+    /// This method sends a GET request to the `/api/current-user-info` endpoint
+    /// and returns the user's information as a `UserInfo` struct.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use openfab_sdk::configuration::Configuration;
+    /// let config = Configuration::new("token");
+    /// let user_info = config.current_user_info().await.unwrap();
+    /// ```
+    pub async fn current_user_info(&self) -> Result<UserInfo, crate::errors::SDKError> {
+        let url = format!("{}/api/current-user-info", self.base_path);
+        Ok(
+            self.client.request(Method::GET, url)
+            .send()
+            .await?
+            .json()
+            .await?
+        )
+    }
     /// submits a login request returning the API key
     pub async fn login(
         &self,
