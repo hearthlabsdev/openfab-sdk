@@ -41,7 +41,7 @@ heapless = {version = "0.9.4", features = ["serde"]}
 log = "0.4.35"
 env_logger = "0.11.11"
 rmp-serde = "1.3.1"
-extism = "1.41.0"
+wasip3 = { version = "0.12.0", optional = true }
 
 [features]
 default = ["streaming", "fs", "api", "ipp"]
@@ -55,3 +55,4 @@ retina = ["streaming", "dep:retina"]
 livekit = ["streaming", "dep:livekit", "livekit-models"]
 livekit-models = []
 ipp = ["dep:ipp"]
+wasi = ["dep:wasip3"]

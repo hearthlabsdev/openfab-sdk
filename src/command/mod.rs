@@ -10,6 +10,8 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt};
 use std::str::FromStr;
 
 use crate::Configuration;
+use crate::models::DriverMeta;
+use crate::models::LibraryOrm;
 
 #[derive(Debug, Clone)]
 pub struct InnerError {
@@ -84,17 +86,38 @@ impl From<reqwest::Error> for CommandError {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandHeader {
+    pub resource: ResourceEnum,
+    pub mode: ModeEnum,
+}
+
 pub trait WireFormat: Sized {
-    fn encode(&self) -> Result<Vec<u8>, CommandError>;
-    fn decode(data: &[u8]) -> Result<Self, CommandError>;
+    type Inner: Payload;
+    type Generic: Payload;
+    fn encode(self, header: &CommandHeader) -> Result<Vec<u8>, CommandError>;
+    fn decode(data: &[u8]) -> Result<(Self, CommandHeader), CommandError>;
+    fn inspect_header(data: &[u8]) -> Result<CommandHeader, CommandError>;
+    fn into_inner(self) -> Self::Inner;
+    fn into_generic(self) -> Self::Generic;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Json<T>(pub T);
 
-impl<T: Serialize + DeserializeOwned> WireFormat for Json<T> {
-    fn encode(&self) -> Result<Vec<u8>, CommandError> {
-        serde_json::to_vec(&self.0).map_err(|e| {
+impl<T: Payload> Payload for Json<T> {
+    type Output = T::Output;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JsonPayload<T> { header: CommandHeader, pub inner: T }
+
+impl<T: Serialize + DeserializeOwned + Payload> WireFormat for Json<T> {
+    type Inner = T;
+    type Generic = serde_json::Value;
+    fn encode(self, header: &CommandHeader) -> Result<Vec<u8>, CommandError> {
+        let payload = JsonPayload { header: header.clone(), inner: self.0 };
+        serde_json::to_vec(&payload).map_err(|e| {
             CommandError::SerializationError(InnerError {
                 protocol: None,
                 error_code: 0,
@@ -103,10 +126,22 @@ impl<T: Serialize + DeserializeOwned> WireFormat for Json<T> {
         })
     }
 
-    fn decode(data: &[u8]) -> Result<Self, CommandError> {
-        serde_json::from_slice(data)
-            .map(|inner| Self(inner))
+    fn decode(data: &[u8]) -> Result<(Self, CommandHeader), CommandError> {
+        let payload = serde_json::from_slice::<JsonPayload<T>>(data)
+            .map_err(|e| CommandError::from_deserialization_error(e))?;
+        Ok((Self(payload.inner), payload.header))
+    }
+    fn inspect_header(data: &[u8]) -> Result<CommandHeader, CommandError> {
+        serde_json::from_slice::<JsonPayload<serde_json::Value>>(data)
+            .map(|payload| payload.header)
             .map_err(|e| CommandError::from_deserialization_error(e))
+    }
+
+    fn into_inner(self) -> Self::Inner {
+        self.0
+    }
+    fn into_generic(self) -> Self::Generic {
+        serde_json::to_value(&self.0).unwrap_or_default()
     }
 }
 
@@ -121,7 +156,7 @@ pub trait TransportClient<RT: ResourceType + 'static, MT: ModeType + 'static, P:
 impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marker::Send>
     TransportClient<RT, MT, P> for reqwest::Client
 {
-    type Format = Json<Command<RT, MT, P>>;
+    type Format = Json<TypedCommand<P>>;
     async fn send(&mut self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError> {
         let base = Url::parse("http://localhost").map_err(|e| CommandError::TransportError(InnerError {
             protocol: Some("HTTP".to_string()),
@@ -154,6 +189,16 @@ impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marke
                 log::info!("Sending DELETE request to URL: {}", url);
                 self.request(reqwest::Method::DELETE, url)
             },
+            ModeEnum::GetStatus => {
+                let url = command.route(&base)?;
+                log::info!("Sending GET request to URL: {}", url);
+                self.request(reqwest::Method::GET, url)
+            },
+            ModeEnum::UpdateStatus => {
+                let url = command.route(&base)?;
+                log::info!("Sending PUT request to URL: {}", url);
+                self.request(reqwest::Method::PUT, url)
+            }
         };
         let response = request.send().await.map_err(|e| {
             CommandError::TransportError(InnerError {
@@ -175,7 +220,7 @@ impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marke
 impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marker::Send>
     TransportClient<RT, MT, P> for Configuration
 {
-    type Format = Json<Command<RT, MT, P>>;
+    type Format = Json<TypedCommand<P>>;
     async fn send(&mut self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError> {
         let base = Url::parse(&self.base_path).map_err(|e| CommandError::TransportError(InnerError {
             protocol: Some("HTTP".to_string()),
@@ -209,6 +254,16 @@ impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marke
                 log::info!("Sending DELETE request to URL: {}", url);
                 self.request(reqwest::Method::DELETE, url)
             },
+            ModeEnum::GetStatus => {
+                let url = command.route(&base)?;
+                log::info!("Sending GET request to URL: {}", url);
+                self.request(reqwest::Method::GET, url)
+            },
+            ModeEnum::UpdateStatus => {
+                let url = command.route(&base)?;
+                log::info!("Sending PUT request to URL: {}", url);
+                self.request(reqwest::Method::PUT, url)
+            }
         };
         self.execute(request).await.map_err(|e| {
             CommandError::TransportError(InnerError {
@@ -217,6 +272,19 @@ impl<RT: ResourceType + 'static, MT: ModeType + 'static, P: Payload + std::marke
                 description: e.to_string(),
             })
         })
+    }
+}
+
+#[cfg(feature = "wasi")]
+pub struct WasiTcp {
+    socket: wasip3::sockets::types::TcpSocket,
+}
+
+#[cfg(feature = "wasi")]
+impl<F: WireFormat<Inner = P>, P: Payload, RT: ResourceType + 'static, MT: Metadata + 'static, P: Payload + 'static> TransportClient<RT, MT, P> for WasiTcp {
+    type Format = F;
+    async fn send(&mut self, command: Command<RT, MT, P>) -> Result<P::Output, CommandError> {
+
     }
 }
 
@@ -233,6 +301,8 @@ pub enum ModeEnum {
     Get = 2,
     Update = 3,
     Delete = 4,
+    GetStatus = 5,
+    UpdateStatus = 6
 }
 
 /// how numeric values are determined:
@@ -265,6 +335,8 @@ pub enum ResourceEnum {
 
     Resin = 0x32,
     ResinColor = 0x321,
+
+    DeviceDriver = 0x40,
 }
 
 impl FromStr for ResourceEnum {
@@ -377,6 +449,16 @@ impl ResourceType for Device {
     }
 }
 
+#[doc(hidden)]
+pub struct DeviceFiles;
+impl ResourceType for DeviceFiles {
+    const RESOURCE: ResourceEnum = ResourceEnum::DeviceFiles;
+    fn route() -> &'static str {
+        "/devices/<uid>/files"
+    }
+}
+
+#[doc(hidden)]
 pub struct DeviceEvents;
 impl ResourceType for DeviceEvents {
     const RESOURCE: ResourceEnum = ResourceEnum::DeviceEvents;
@@ -385,7 +467,17 @@ impl ResourceType for DeviceEvents {
     }
 }
 
-struct Library;
+#[doc(hidden)]
+pub struct DeviceDriver;
+impl ResourceType for DeviceDriver {
+    const RESOURCE: ResourceEnum = ResourceEnum::DeviceDriver;
+    fn route() -> &'static str {
+        "/devices/drivers/"
+    }
+}
+
+#[doc(hidden)]
+pub struct Library;
 impl ResourceType for Library {
     const RESOURCE: ResourceEnum = ResourceEnum::Library;
     fn route() -> &'static str {
@@ -427,6 +519,22 @@ impl ModeType for Update {
     }
 }
 
+struct GetStatus;
+impl ModeType for GetStatus {
+    const MODE: ModeEnum = ModeEnum::GetStatus;
+    fn route() -> &'static str {
+        "/<uid>/status"
+    }
+}
+
+struct UpdateStatus;
+impl ModeType for UpdateStatus {
+    const MODE: ModeEnum = ModeEnum::UpdateStatus;
+    fn route() -> &'static str {
+        "/<uid>/status"
+    }
+}
+
 struct Delete;
 impl ModeType for Delete {
     const MODE: ModeEnum = ModeEnum::Delete;
@@ -449,6 +557,17 @@ pub trait Payload: Serialize + for<'de> Deserialize<'de> + 'static + std::marker
     }
 }
 
+impl Payload for serde_json::Value {
+    type Output = serde_json::Value;
+
+    fn parent_id(&self) -> Option<Uuid> {
+        self.get("pid").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok())
+    }
+    fn unique_id(&self) -> Option<Uuid> {
+        self.get("uid").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok())
+    }
+}
+
 pub struct ParsedRoute {
     pub resource: ResourceEnum,
     pub mode: ModeEnum,
@@ -461,6 +580,37 @@ pub struct TypedCommand<P> {
     pub payload: P,
     pub resource: ResourceEnum,
     pub mode: ModeEnum,
+}
+
+impl<P: Payload> Payload for TypedCommand<P> {
+    type Output = P::Output;
+    fn parent_id(&self) -> Option<Uuid> {
+        self.payload.parent_id()
+    }
+    fn unique_id(&self) -> Option<Uuid> {
+        self.payload.unique_id()
+    }
+}
+
+impl<WF: WireFormat> TypedCommand<WF> {
+    pub fn decode_generic(data: &[u8]) -> Result<TypedCommand<WF::Generic>, CommandError> {
+        let (payload, header) = WF::decode(data)?;
+        Ok(TypedCommand::new(payload.into_generic(), header.resource, header.mode))
+    }
+    pub fn decode_specific<R: ResourceType, M: ModeType>(data: &[u8]) -> Result<Command<R, M, impl Payload>, CommandError> {
+        let header = WF::inspect_header(data)?;
+        if header.resource != R::RESOURCE || header.mode != M::MODE {
+            return Err(CommandError::InvalidRoute(format!(
+                "Expected resource: {:?}, mode: {:?}, got resource: {:?}, mode: {:?}",
+                R::RESOURCE,
+                M::MODE,
+                header.resource,
+                header.mode
+            )));
+        }
+        let (payload, _) = WF::decode(data)?;
+        Ok(Command::new(payload.into_inner()))
+    }
 }
 
 impl<P: Payload> TypedCommand<P> {
@@ -504,6 +654,23 @@ impl<R: ResourceType, M: ModeType, P: Payload> From<Command<R, M, P>> for TypedC
     }
 }
 
+impl<R: ResourceType, M: ModeType, P: Payload> TryFrom<TypedCommand<P>> for Command<R, M, P> {
+    type Error = CommandError;
+
+    fn try_from(cmd: TypedCommand<P>) -> Result<Self, Self::Error> {
+        if cmd.resource != R::RESOURCE || cmd.mode != M::MODE {
+            return Err(CommandError::InvalidRoute(format!(
+                "Expected resource: {:?}, mode: {:?}, got resource: {:?}, mode: {:?}",
+                R::RESOURCE,
+                M::MODE,
+                cmd.resource,
+                cmd.mode
+            )));
+        }
+        Ok(Command::new(cmd.payload))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Command<R, M, P> {
     pub payload: P,
@@ -512,11 +679,17 @@ pub struct Command<R, M, P> {
 }
 
 impl<R: ResourceType, M: ModeType, P: Payload> Command<R, M, P> {
+    #[doc(hidden)]
+    #[inline]
     pub fn new(payload: P) -> Self {
         Self {
-            payload,
+            payload: payload.into(),
             _marker: std::marker::PhantomData,
         }
+    }
+
+    pub fn create<T: Into<P>>(payload: T) -> Self {
+        Self::new(payload.into())
     }
 
     pub fn operation() -> Operation {
@@ -574,6 +747,8 @@ pub struct ListDevicesPayload {
     pub group: Option<Uuid>,
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListPayload<O: Deserialize<'static>> {
     pub parent: Option<Uuid>,
     output: std::marker::PhantomData<O>,
@@ -598,5 +773,103 @@ impl Payload for ListDevicesPayload {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GetPayload<O> {
+    _output: std::marker::PhantomData<O>,
+    pub uid: Uuid,
+}
+
+#[doc(hidden)]
+impl<O> GetPayload<O> {
+    pub fn new(uid: Uuid) -> Self {
+        Self {
+            _output: std::marker::PhantomData,
+            uid,
+        }
+    }
+}
+
+impl<O> From<Uuid> for GetPayload<O> {
+    fn from(uid: Uuid) -> Self {
+        Self::new(uid)
+    }
+}
+
+impl<O: for<'de> Deserialize<'de> + 'static + Send> Payload for GetPayload<O> {
+    type Output = O;
+    fn unique_id(&self) -> Option<Uuid> {
+        Some(self.uid)
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParentGetPayload {
+    pub pid: Uuid,
+    pub uid: Uuid,
+}
+
+impl Payload for ParentGetPayload {
+    type Output = DeviceOrm;
+    fn parent_id(&self) -> Option<Uuid> {
+        Some(self.pid)
+    }
+    fn unique_id(&self) -> Option<Uuid> {
+        Some(self.uid)
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GetBySlug {
+    pub slug: String,
+}
+
+impl From<String> for GetBySlug {
+    fn from(slug: String) -> Self {
+        Self { slug }
+    }
+}
+
+impl From<&str> for GetBySlug {
+    fn from(slug: &str) -> Self {
+        Self { slug: slug.to_string() }
+    }
+}
+
+impl Payload for GetBySlug {
+    type Output = DriverMeta;
+    fn unique_id(&self) -> Option<Uuid> {
+        None
+    }
+}
+
+
+/// placeholder struct representing the status of a device, this is a placeholder until status is moved into this crate.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceStatus {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceStatusUpdate {
+    pub uid: Uuid,
+    pub status: DeviceStatus,
+}
+impl Payload for DeviceStatusUpdate {
+    type Output = DeviceStatus;
+    fn unique_id(&self) -> Option<Uuid> {
+        Some(self.uid)
+    }
+}
+
 /// Type alias completely determining the operation statically
 pub type ListDevices = Command<Device, List, ListDevicesPayload>;
+pub type GetDevice = Command<Device, Get, GetPayload<DeviceOrm>>;
+pub type DeleteDevice = Command<Device, Delete, GetPayload<DeviceOrm>>;
+pub type GetDeviceDriver = Command<DeviceDriver, Get, GetBySlug>;
+
+pub type GetDeviceStatus = Command<Device, GetStatus, GetPayload<DeviceStatus>>;
+pub type UpdateDeviceStatus = Command<Device, UpdateStatus, DeviceStatusUpdate>;
+
+pub type GetLibrary = Command<Library, Get, GetPayload<LibraryOrm>>;
+pub type DeleteLibrary = Command<Library, Delete, GetPayload<LibraryOrm>>;

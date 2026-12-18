@@ -28,6 +28,9 @@ mod plugins;
 #[cfg(feature = "plugins")]
 pub use plugins::*;
 
+mod version;
+pub use version::*;
+
 mod camera;
 pub use camera::*;
 use serde::{Deserialize, Serialize};
